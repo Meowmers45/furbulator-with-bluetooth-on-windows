@@ -63,6 +63,10 @@
 
 using namespace furby;
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace {
 
 int usage() {
@@ -80,7 +84,8 @@ int usage() {
       "                 [--stabilise SECONDS]   repair a static glitch live, without a reboot\n"
       "                 [--fun-eyes off|static|tiles|mixed[:LEVEL]] [--fun-sound off|crackle|garble|junk|all[:LEVEL[:HARSH]]]\n"
       "                                          controlled eye / sound corruption (the toy keeps working; level 1-10)\n"
-      "                 [--ble-server ADAPTER]   real Bluetooth LE: advertise as \"Furby\" on e.g. hci0 (Linux, BlueZ)\n"
+      "                 [--ble-server [ADAPTER]]   real Bluetooth LE: advertise as \"Furby\" (Linux takes an adapter,\n"
+      "                                          e.g. hci0; Windows and macOS use the system's)\n"
       "Menus and Help -> Keys list the controls; settings are saved in the user's SDL pref folder.\n",
       stderr);
   return 2;
@@ -130,7 +135,7 @@ struct Settings {
   bool warn_glitch = true, detect_glitch = true;  // static-glitch warning before sending / outcome check
   bool ble_autostart = false;                     // start the real Bluetooth LE server at launch
   bool game_controls = false;  // arrows = antenna lines, Z = tongue, X = tail (for game DLCs)
-  std::string ble_adapter = "hci0";
+  std::string ble_adapter = ble::kDefaultAdapter;
   double audio_stretch = 3.0;
   std::string nand, spi_image, rom, pack;  // empty = defaults / command line
   bool w_ble = false, w_controls = false, w_settings = false, w_cpu = false, w_mem = false, w_io = false,
@@ -284,8 +289,8 @@ int main(int argc, char** argv) {
     else if (a == "--quit-after") quit_after = std::strtod(next().c_str(), nullptr);
     else if (a == "--shot") shot = next();
     else if (a == "--gui-shot") gui_shot = next();  // whole window incl. menus, saved at exit
-    else if (a == "--ble-server") {  // real Bluetooth LE on this adapter (e.g. hci0)
-      set.ble_adapter = next();
+    else if (a == "--ble-server") {  // real Bluetooth LE (Linux: on this adapter, e.g. hci0)
+      if (i + 1 < argc && !(argv[i + 1][0] == '-' && argv[i + 1][1])) set.ble_adapter = next();
       set.ble_autostart = true;
     }
     else if (a == "--stabilise") stabilise_at = std::strtod(next().c_str(), nullptr);  // Fun -> Stabilise Firmware
@@ -418,6 +423,25 @@ int main(int argc, char** argv) {
     SDL_SetWindowSize(win, w, h);
   };
 
+#ifdef _WIN32
+  // The .exe is a GUI program: started from Explorer it has nowhere to print (the Bluetooth server's log,
+  // the GeneralPlusWrite traffic). Windows has no terminal to lend the output to, so give it a window of
+  // its own: a console cannot be added to a GUI process afterwards, so this process starts a copy of
+  // itself in a new console and leaves; the copy finds it attached and goes on.
+  if (!GetConsoleWindow() && !std::getenv("FURBULATOR_CONSOLE")) {  // not one of its own
+    wchar_t cmd[MAX_PATH * 8];  // cmd.exe passes it on to the program's own command line
+    std::swprintf(cmd, MAX_PATH * 8, L"cmd.exe /c \"\"%ls\" > CONOUT$ 2>&1\"", GetCommandLineW());
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE, nullptr, nullptr, &si, &pi)) {
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+      return 0;  // the copy opened in the console does the work
+    }
+  }
+#endif
+
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
   ImGuiIO& io = ImGui::GetIO();
@@ -448,10 +472,16 @@ int main(int argc, char** argv) {
   int dlc_pick = 0;        // finding the upload's slot: 1 waiting for 72 before, 2 uploading, 3 waiting for 72 after
   uint32_t dlc_pre_filled = 0;
   std::string dlc_slot_note;
-  ble::GattServer gatt;  // real Bluetooth LE (BlueZ); started from Tools or --ble-server
+  ble::GattServer gatt;  // real Bluetooth LE (BlueZ, the Windows Runtime or CoreBluetooth); Tools or --ble-server
   ble::NordicBridge bridge;
   unsigned file_acks = 0;
   std::string gatt_err;
+  std::mutex gatt_value_mu;  // the server's characteristics as last notified (a Read gets those)
+  std::vector<uint8_t> gatt_last[size_t(ble::GattServer::Char::FileWrite) + 1];
+  gatt.on_read = [&](ble::GattServer::Char c, std::vector<uint8_t>* value) {
+    std::lock_guard<std::mutex> lk(gatt_value_mu);
+    if (size_t(c) < sizeof gatt_last / sizeof gatt_last[0]) *value = gatt_last[size_t(c)];
+  };
   uint32_t slots_filled = 0, slots_active = 0;
   bool slots_known = false;
   auto on_gp = [&](const std::vector<uint8_t>& p) {
@@ -459,6 +489,10 @@ int main(int argc, char** argv) {
       const std::vector<uint8_t> d(p.begin() + 2, p.end());
       dlc.on_listen(d, m.seconds());
       inj.on_listen(d, m.seconds());
+      {
+        std::lock_guard<std::mutex> lk(gatt_value_mu);
+        gatt_last[size_t(ble::GattServer::Char::GeneralPlusListen)] = d;
+      }
       gatt.notify(ble::GattServer::Char::GeneralPlusListen, d);  // to a connected app
       if (d.size() >= 9 && d[0] == 0x72) {  // SlotsInfo: filled bits in bytes 3-4, active in 7-8 (furble.js)
         slots_filled = uint32_t(d[3]) << 8 | d[4];
@@ -596,9 +630,15 @@ int main(int argc, char** argv) {
       } else if (ev.ch == C::NordicWrite) {
         const auto reply = bridge.nordic_write(ev.data);
         log_ble(0, "BLE app NordicWrite: " + hex_bytes(ev.data));
-        if (!reply.empty()) gatt.notify(C::NordicListen, reply);
+        if (!reply.empty()) {
+          {
+            std::lock_guard<std::mutex> lk(gatt_value_mu);
+            gatt_last[size_t(C::NordicListen)] = reply;
+          }
+          gatt.notify(C::NordicListen, reply);
+        }
       } else if (ev.ch == C::FileWrite) {
-        if (!ev.data.empty() && ev.data.size() <= 29) m.nrf.queue_file_data(ev.data.data(), ev.data.size());
+        if (!ev.data.empty() && ev.data.size() <= 29) m.nrf.queue_file_data(ev.data.data(), ev.data.size());  // DLC
         if (bridge.packet_acks_enabled() && ++file_acks == 2) {  // "09 02" every two packets (inferred cadence)
           gatt.notify(C::NordicListen, {0x09, 0x02});
           file_acks = 0;
@@ -2039,16 +2079,23 @@ int main(int argc, char** argv) {
           }
           if (ImGui::BeginTabItem("LE Server")) {
             if (!ble::GattServer::available()) {
-              ImGui::TextWrapped("Not available in this build (needs Linux with BlueZ; built when gio-2.0 is found).");
+              ImGui::TextWrapped("Not available in this build (Linux needs GIO: install libglib2.0-dev).");
             } else {
-              ImGui::TextWrapped("Advertises the emulated Furby as \"Furby\" with the Fluff service on this computer's "
-                                 "Bluetooth adapter, so the official app, bluefluff or the furby-web-bluetooth page can "
-                                 "connect to it. The adapter must support the LE peripheral role.");
+              const bool linux = std::strcmp(ble::GattServer::backend(), "BlueZ") == 0;
+              ImGui::TextWrapped("Makes this computer advertise itself as the emulated Furby with the Fluff service, so "
+                                 "the official app, bluefluff or the furby-web-bluetooth page can connect to it. %s",
+                                 linux ? "The adapter must support the LE peripheral role."
+                                       : (std::strcmp(ble::GattServer::backend(), "Windows") == 0
+                                              ? "The advertisement carries the service UUID; its name is the "
+                                                "computer's Bluetooth name (Settings > Bluetooth & devices)."
+                                              : "The Mac must advertise as itself: apps find the Fluff service UUID."));
               static char adapter_b[32] = "";
               if (!adapter_b[0]) std::snprintf(adapter_b, sizeof adapter_b, "%s", set.ble_adapter.c_str());
-              ImGui::SetNextItemWidth(100);
-              ImGui::InputText("Adapter", adapter_b, sizeof adapter_b);
-              ImGui::SameLine();
+              if (linux) {  // Windows and macOS: the system's own adapter
+                ImGui::SetNextItemWidth(100);
+                ImGui::InputText("Adapter", adapter_b, sizeof adapter_b);
+                ImGui::SameLine();
+              }
               if (!gatt.running()) {
                 if (ImGui::Button("Start")) {
                   set.ble_adapter = adapter_b;

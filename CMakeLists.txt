@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
 project(furbulator VERSION 1.1.0 LANGUAGES C CXX)
+# src/ble_gatt_server.mm (the Bluetooth LE server on every platform; on macOS it needs CoreBluetooth's
+# Objective-C interface, so that one file is Objective-C++ and the languages are enabled here).
+if(APPLE)
+  enable_language(OBJCXX)
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,7 +31,7 @@ if(MINGW)
 endif()
 
 # ---- emulator core ----
-file(GLOB FURBY_SOURCES CONFIGURE_DEPENDS src/*.cpp)
+file(GLOB FURBY_SOURCES CONFIGURE_DEPENDS src/*.cpp src/*.mm)
 # ITU-T G.722.1 reference codec (the Furby's sound format), for the ROM Creator's audio editing.
 set(G7221_SOURCES
   third_party/g7221/common/basic_op.c third_party/g7221/common/common.c third_party/g7221/common/huff_tab.c
@@ -44,8 +49,10 @@ if(NOT MSVC)
   target_compile_options(furby PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 endif()
 
-# Real Bluetooth LE server (src/ble_gatt_server.cpp): Linux with BlueZ, through GIO. Without GIO
-# (or on Windows) it compiles to a stub and the GUI says it is not available.
+# Real Bluetooth LE server (src/ble_gatt_server.mm): the emulator advertises itself as a Furby through
+# the host's own Bluetooth stack. Linux uses BlueZ over D-Bus with GIO (optional), Windows uses the
+# Windows Runtime's GATT server (built into Windows 10 1703+) and macOS uses CoreBluetooth. Where none
+# of them is available it compiles to a stub and the GUI says it is not available.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(PkgConfig QUIET)
   if(PKG_CONFIG_FOUND)
@@ -54,10 +61,21 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   if(GIO_FOUND)
     target_compile_definitions(furby PRIVATE FURBULATOR_HAVE_BLUEZ)
     target_link_libraries(furby PRIVATE PkgConfig::GIO)
-    message(STATUS "Bluetooth LE server: enabled")
+    message(STATUS "Bluetooth LE server: enabled (BlueZ)")
   else()
     message(STATUS "Bluetooth LE server: disabled (install libglib2.0-dev for it)")
   endif()
+elseif(WIN32)
+  # The Windows Runtime projections come with the Windows SDK (C++/WinRT): no package, only the
+  # "Windows App Support" (a desktop app) and the Bluetooth capability of a packaged app, if any.
+  target_compile_definitions(furby PRIVATE FURBULATOR_HAVE_WINRT)
+  message(STATUS "Bluetooth LE server: enabled (Windows Runtime)")
+elseif(APPLE)
+  target_compile_definitions(furby PRIVATE FURBULATOR_HAVE_IOS_BLUETOOTH)
+  # ARC: CoreBluetooth's objects are then freed for us (a delegate call happens on any thread).
+  target_compile_options(furby PRIVATE -fobjc-arc)
+  target_link_libraries(furby PRIVATE "-framework Foundation" "-framework CoreBluetooth")
+  message(STATUS "Bluetooth LE server: enabled (CoreBluetooth)")
 endif()
 
 # ---- ROM compiler ----

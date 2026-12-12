@@ -15,8 +15,8 @@ power-off and Bluetooth app commands including DLC uploads.
 - **Both eyes, sound, microphone.** Live audio; a live microphone or a WAV file as input.
 - **Inputs.** Antenna, tongue, tail, accelerometer (tilt, upside down, shake), sleep mask.
 - **Bluetooth.** A console that sends the official app's commands, with replies decoded (bluefluff
-  names). DLC upload, load and activate. On Linux the emulator can also advertise as a real
-  Bluetooth LE "Furby", so phone apps and web tools can connect to it.
+  names). DLC upload, load and activate. On Linux, Windows and macOS the emulator can also advertise
+  as a real Bluetooth LE "Furby", so phone apps and web tools can connect to it.
 - **Debugger.** CPU (registers, stepping, breakpoints), memory viewer/editor, I/O registers, firmware
   state.
 - **Static glitch tools.** A live detector for the "static glitch" (junk script, decoder overflow, flash
@@ -43,6 +43,9 @@ and the docs. Unpack and start `furbulator` (or `furbulator-creator`); the itch.
   later). SDL2 and the C++ runtime are built in; X11 or Wayland and PulseAudio, PipeWire or ALSA are
   used if present. The Bluetooth LE server needs GLib (installed on practically every desktop).
   For older distributions, build from source (below).
+- **macOS:** 11 (Big Sur) or newer, Apple silicon or Intel. The Bluetooth LE server uses CoreBluetooth,
+  which is part of the system; macOS asks for permission the first time it is switched on. Builds are
+  not signed, so the first start needs right-click → Open (or *System Settings → Privacy & Security*).
 
 ## Building
 
@@ -52,6 +55,16 @@ compiles SDL2 2.30.9 by itself (internet needed once). Everything else is bundle
 ### Linux
 ```
 sudo apt install build-essential cmake libsdl2-dev libglib2.0-dev   # both -dev packages optional
+cmake -S . -B build
+cmake --build build -j
+./build/furbulator
+```
+
+### macOS
+Needs the Xcode command line tools (`xcode-select --install`): CoreBluetooth needs the Objective-C++
+compiler. Without SDL2 installed, the build fetches it.
+```
+brew install cmake sdl2    # SDL2 and CMake optional: the build downloads SDL2 if it is missing
 cmake -S . -B build
 cmake --build build -j
 ./build/furbulator
@@ -80,7 +93,8 @@ sudo apt install g++-mingw-w64-x86-64-posix gcc-mingw-w64-x86-64-posix
 cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake
 cmake --build build-win -j
 ```
-The `.exe` files are self-contained (SDL2 and the C++ runtime are linked in).
+The `.exe` files are self-contained (SDL2 and the C++ runtime are linked in). A cross build has no
+Bluetooth LE server (it needs the Windows SDK's C++/WinRT projections), so build on Windows for it.
 
 ## Running
 
@@ -125,9 +139,9 @@ Esc cancels, Backspace removes it), and **Help → Keyboard Shortcuts** lists th
 Everything is also in the menus. **Tools → Bluetooth** (or the Bluetooth button on the toolbar) sends app commands and installs DLCs.
 **Debug** has the CPU, memory, I/O and firmware-state windows.
 
-## Real Bluetooth (Linux)
+## Real Bluetooth (Linux, Windows, macOS)
 
-**Tools → Bluetooth → LE Server → Start** (or `furbulator --ble-server hci0`) makes
+**Tools → Bluetooth → LE Server → Start** (or `furbulator --ble-server `, with `hci0` on Linux) makes
 the emulator advertise on this computer's Bluetooth adapter as **"Furby"**, with the same GATT service
 as the toy. Then you can connect to it the way you would to a real Furby Connect:
 - from a phone with the official app;
@@ -137,10 +151,24 @@ as the toy. Then you can connect to it the way you would to a real Furby Connect
 App commands, notifications, NordicWrite replies and DLC uploads (FileWrite, with packet ACKs) are
 passed between the client and the emulated firmware.
 
-It needs BlueZ (`bluetoothd` running) and an adapter that supports the LE peripheral role; most USB
-Bluetooth 4.0+ adapters and built-in cards do. Windows builds don't have it yet. It was tested with
-BlueZ's virtual controllers (`btvirt`): with a second controller acting as the phone, version queries,
-ImHere, app mode and a full DLC upload (141 KB, `24 05` FileReceivedOk) worked.
+- **Linux:** BlueZ (`bluetoothd` running) over D-Bus, with GIO (built when `gio-2.0` is found, see
+  *Building*), and an adapter that supports the LE peripheral role; most USB Bluetooth 4.0+ adapters and
+  built-in cards do. Tested with BlueZ's virtual controllers (`btvirt`): with a second controller acting
+  as the phone, version queries, ImHere, app mode and a full DLC upload (141 KB, `24 05`
+  FileReceivedOk) worked.
+- **Windows:** Windows 10 version 1703 or newer, through the Windows Runtime's GATT server. Turn
+  Bluetooth on (the program asks Windows to, if it is off) and the adapter must support the LE
+  peripheral role: Windows 10 and 11 report that for most adapters; one that cannot has no server.
+  Windows controls the
+  advertisement's contents, so it carries the Fluff service UUID and the computer's Bluetooth name
+  (apps that look for "Furby" by name will see the computer's name); Generic Access and Device
+  Information come from Windows. The .exe is a GUI program: started from Explorer it opens a console
+  window of its own for the log (Tools → Bluetooth → LE Server shows the same lines).
+- **macOS:** macOS 11 or newer and any Mac with Bluetooth LE; CoreBluetooth is the system's own stack.
+  macOS asks whether the program may use Bluetooth (System Settings → Privacy & Security →
+  Bluetooth), and advertises the Mac's own name alongside the Fluff service UUID.
+- **Cross builds:** the Windows and macOS servers are built on their own system with their SDK
+  (C++/WinRT, CoreBluetooth); a cross build from Linux has none.
 
 ## ROM Creator
 

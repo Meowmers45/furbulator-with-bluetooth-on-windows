@@ -1,6 +1,8 @@
 build/
 # the ROM pack is a release download (README), not part of the repository
 roms/*.fcrom
+# macOS Finder droppings
+.DS_Store
 build-*/
 out/
 .vs/

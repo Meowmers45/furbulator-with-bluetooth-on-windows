@@ -470,16 +470,25 @@ command `0x70` = read status, `0x20` = move, `0x73` = control) is modelled only 
 busy bit (see "Inputs"); homing, the encoder and stalls are not, so the factory motor tests (A02, A10–A12,
 B02) still can't be expected to pass.
 
-### Real Bluetooth LE (BlueZ GATT server)
+### Real Bluetooth LE (GATT server: BlueZ, WinRT, CoreBluetooth)
 
-`ble::GattServer` (`include/furby/ble_gatt_server.h`, Linux, GIO) registers the Fluff service with
-BlueZ (`GattManager1.RegisterApplication`) and an advertisement (`LEAdvertisingManager1`) with the
-local name "Furby" and the Fluff service UUID, which is what bluefluff and furby-web-bluetooth look for.
-It runs its own GLib loop; client writes are queued and handled on the emulator thread:
+`ble::GattServer` (`include/furby/ble_gatt_server.h`, `src/ble_gatt_server.mm`) exposes the Fluff service
+as a Bluetooth LE peripheral. Three backends sit behind the same API, chosen at build time:
+- **Linux:** BlueZ over D-Bus, with GIO (`GattManager1.RegisterApplication` + `LEAdvertisingManager1`),
+  local name "Furby" and the Fluff service UUID, which is what bluefluff and furby-web-bluetooth look for.
+  Runs its own GLib loop.
+- **Windows 10 1703+:** the Windows Runtime GATT server (`GattServiceProvider`), on an MTA thread. The
+  service UUID is advertised; the stack owns the advertised name (the computer's). Reads are answered
+  from the last notified value (the platform wants an answer for every Read).
+- **macOS 11+:** CoreBluetooth (`CBPeripheralManager`, Objective-C++ with ARC), on a dispatch queue. The
+  Mac's own name and the Fluff service UUID are advertised; reads are answered likewise.
+
+Client writes are queued and handled on the emulator thread:
 GeneralPlusWrite → `queue_app_write`, NordicWrite → `NordicBridge` (reply on NordicListen), FileWrite →
 `queue_file_data` (+ `09 02` on NordicListen every two packets when ACKs are on; cadence inferred).
 GeneralPlusListen notifications are the firmware's channel-0 packets. `furbyemu boot … --ble-server
-hci0`, `furbulator --ble-server hci0` or Tools → Bluetooth → LE Server.
+hci0`, `furbulator --ble-server hci0` or Tools → Bluetooth → LE Server (Windows and macOS use the
+system's own adapter; the argument is ignored there).
 
 Tested with BlueZ's virtual controllers (`btvirt -L -l2`, hci0 = Furby, hci1 = phone; bluetoothd doesn't
 create a Device1 for its own other adapter, so the phone side used `gatttool -i hci1` over a direct LE
