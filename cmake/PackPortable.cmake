@@ -38,15 +38,23 @@ function(setup_step step)
         execute_process(COMMAND uname -m OUTPUT_VARIABLE arch OUTPUT_STRIP_TRAILING_WHITESPACE)
         set(url "https://github.com/Kitware/CMake/releases/download/v3.30.5/cmake-3.30.5-linux-${arch}.tar.gz")
         execute_process(COMMAND curl -fsSL -o /tmp/cmake.tar.gz "${url}" RESULT_VARIABLE _rc)
-        execute_process(COMMAND sudo tar -xzf /tmp/cmake.tar.gz --strip-components=1 -C /usr/local
+        execute_process(COMMAND sudo -n tar -xzf /tmp/cmake.tar.gz --strip-components=1 -C /usr/local
                         RESULT_VARIABLE _rc)
         if(NOT _rc EQUAL 0)
           message(FATAL_ERROR "cannot install CMake")
         endif()
       endif()
     elseif(APPLE)
-      set(sdl "${CMAKE_BINARY_DIR}/sdl-source")
-      execute_process(COMMAND curl -fsSL -o "${sdl}.tar.gz"
+      # A directory of its own, and not the build tree's: this runs before CMake configures anything, and
+      # also with `cmake -P` (no build tree at all).
+      if(CMAKE_BINARY_DIR)
+        set(build "${CMAKE_BINARY_DIR}/sdl-setup")
+      else()
+        set(build "${CMAKE_SOURCE_DIR}/build/sdl-setup")
+      endif()
+      file(MAKE_DIRECTORY "${build}")
+      set(sdl "${build}/sdl-source")
+      execute_process(COMMAND curl -fsSL --retry 3 -o "${sdl}.tar.gz"
         https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz
         RESULT_VARIABLE _rc)
       if(NOT _rc EQUAL 0)
@@ -61,9 +69,12 @@ function(setup_step step)
                       -DCMAKE_INSTALL_PREFIX=/usr/local -DSDL_STATIC=ON -DSDL_SHARED=ON -DSDL_TEST=OFF
                       RESULT_VARIABLE _rc)
       execute_process(COMMAND cmake --build "${sdl}/build" RESULT_VARIABLE _rc)
-      execute_process(COMMAND sudo cmake --install "${sdl}/build" RESULT_VARIABLE _rc)
       if(NOT _rc EQUAL 0)
-        message(FATAL_ERROR "cannot build and install SDL2")
+        message(FATAL_ERROR "cannot build SDL2")
+      endif()
+      execute_process(COMMAND sudo -n cmake --install "${sdl}/build" RESULT_VARIABLE _rc)
+      if(NOT _rc EQUAL 0)
+        message(FATAL_ERROR "cannot install SDL2 into /usr/local (needs sudo)")
       endif()
     else()
       message(FATAL_ERROR "unexpected platform for this step")

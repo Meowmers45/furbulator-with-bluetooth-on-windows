@@ -75,6 +75,12 @@ jobs:
       - name: SDL2 (Linux - libsdl2-dev, macOS - built static from source)
         run: cmake -P cmake/PackPortable.cmake --print sdl2
 
+      - name: SDL2 for CMake (not a copy the runner's image may have left)
+        run: |
+          if [[ -n "$SDL2_DIR" ]]; then echo "Dropping the image's SDL2_DIR=$SDL2_DIR"; fi
+          echo "SDL2_DIR=/usr/local" >> "$GITHUB_ENV"
+          echo "CMAKE_PREFIX_PATH=/usr/local" >> "$GITHUB_ENV"
+
       - name: Configure
         run: >
           cmake -S . -B build -G "Ninja Multi-Config" -DFURBULATOR_PORTABLE=ON
