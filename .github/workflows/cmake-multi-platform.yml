@@ -1,0 +1,212 @@
+# Builds and publishes furbulator: one release with a .zip per platform, so that
+# https://github.com/<owner>/<repo>/releases/latest/download/<file> always gives the newest one.
+#
+# - Push to main: builds and keeps the archives as workflow artifacts (the run's "Artifacts"). No
+#   release, no tag.
+# - Push a tag (e.g. v1.1.0: "git tag v1.1.0 && git push origin v1.1.0"), or run the workflow by hand
+#   ("Run workflow", with a version): the same, then a release with the archives attached
+#   (CPack, see cmake/PackPortable.cmake: SDL2 linked in, macOS .app bundle).
+# - Run by hand without a version: the archives only, as artifacts (to try a build).
+# Pull requests do not build (the maintainer's builds cost Actions minutes; add a pull_request trigger
+# to try it).
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (e.g. v1.1.0; empty: artifacts only)"
+        required: false
+
+permissions:
+  contents: write # the release
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x86_64, os: ubuntu-22.04, dir: linux-x86_64 }
+          - { name: Linux aarch64, os: ubuntu-22.04-arm, dir: linux-arm64 }
+          - { name: Windows x64, os: windows-2022, dir: windows-x64 }
+          - { name: macOS universal, os: macos-14-large, dir: macos-universal, macos: true }
+    env:
+      SDL_VIDEODRIVER: dummy # the emulator starts (the check below) without a display or a sound card
+      SDL_AUDIODRIVER: dummy
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Version
+        id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF#refs/tags/}"
+          else
+            version="" # a push to main: artifacts only
+          fi
+          if [[ -n "$INPUT_VERSION" ]]; then version="$INPUT_VERSION"; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "name=${version:-dev-${GITHUB_SHA::7}}-${{ matrix.dir }}" >> "$GITHUB_OUTPUT"
+
+      - name: MSVC environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: SDL2 (Linux - libsdl2-dev, macOS - built static from source)
+        if: runner.os != 'Windows'
+        run: cmake -P cmake/PackPortable.cmake --print sdl2
+
+      - name: SDL2 for CMake (not a copy the runner's image may have left)
+        run: |
+          if [[ -n "$SDL2_DIR" ]]; then echo "Dropping the image's SDL2_DIR=$SDL2_DIR"; fi
+          echo "SDL2_DIR=/usr/local" >> "$GITHUB_ENV"
+          echo "CMAKE_PREFIX_PATH=/usr/local" >> "$GITHUB_ENV"
+          if [[ "${{ matrix.macos }}" == true ]]; then
+            # Universal (Apple silicon and Intel), on macOS 14 at least: the macOS library's own minimum is
+            # 11 (CoreBluetooth) but, built against the Xcode 15 SDK's headers as on the runner, SDL2's
+            # symbols only link from 14 on (the bundle's SDL2 defers to the SDL2 of newer Macs at run time).
+            echo "CMAKE_OSX_ARCHITECTURES=arm64;x86_64" >> "$GITHUB_ENV"
+            echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
+          fi
+
+      - name: Configure
+        run: cmake -S . -B build -G "Ninja Multi-Config" -DFURBULATOR_PORTABLE=ON --log-level=WARNING
+
+      - name: Build
+        run: |
+          set -o pipefail
+          cmake --build build --config Release 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: The compiler's messages, as a code scan (a plain build log is private)
+        if: failure()
+        run: |
+          python3 - "$RUNNER_TEMP/build.log" > "$RUNNER_TEMP/build.sarif" <<'EOF'
+          import json, os, re, sys
+          results = []
+          for line in open(sys.argv[1], errors="replace"):
+              if re.search(r"error|FAILED", line, re.I):
+                  results.append(line.rstrip())
+          results = results[-80:]
+          # The first failure is not always a compiler message (a missing tool, say): its neighbours help.
+          lines = open(sys.argv[1], errors="replace").read().splitlines()
+          for i, line in enumerate(lines):
+              if "FAILED:" in line:
+                  results.append("context: " + line.strip() + " \u2192 " + line.strip())
+                  for extra in lines[max(0, i - 6):i] + lines[i + 1:i + 7]:
+                      results.append("context: " + extra.strip())
+                  break
+          if os.environ.get("RUNNER_OS") == "Linux":
+              for f in os.listdir("build"):
+                  results.append("build/: " + f)
+          print(json.dumps({"version": "2.1.0", "$schema":
+              "https://json.schemastore.org/sarif-2.1.0.json",
+              "runs": [{"tool": {"driver": {"name": "build", "rules": []}},
+                        "results": [{"level": "error", "message": {"text": r[:900]}} for r in results]}]}))
+          EOF
+          echo "SARIF lines: $(grep -c '"text"' "$RUNNER_TEMP/build.sarif")"
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-log-${{ matrix.dir }}
+          path: ${{ runner.temp }}/build.log
+
+      - uses: github/codeql-action/upload-sarif@v3
+        if: failure()
+        continue-on-error: true
+        with:
+          sarif_file: ${{ runner.temp }}/build.sarif
+          category: build
+
+      - name: Check the build (--version, then the emulator)
+        run: |
+          exe=build/Release/furbulator
+          if [[ "${{ runner.os }}" == Windows ]]; then exe=build/Release/furbulator.exe; fi
+          version=$("$exe" --version) || { echo "::error::furbulator --version failed"; exit 1; }
+          echo "furbulator says: $version"
+          if [[ "${{ matrix.macos }}" == true ]]; then exe=build/Release/furbulator.app/Contents/MacOS/furbulator; fi
+          "$exe" --ble-server --quit-after 3 2>&1 | tee run.txt || true
+          grep -E "Bluetooth LE server|advertising" run.txt ||
+            echo "::warning::the Bluetooth LE server did not report what it did"
+
+      - name: Package
+        working-directory: build
+        run: |
+          cmake --install . --config Release --prefix "$RUNNER_TEMP/pack/furbulator"
+          name="${{ steps.v.outputs.name }}"
+          if [[ "${{ runner.os }}" == Windows ]]; then
+            # 7z: the folder itself, so the .exe files run where they are unpacked (cpack would not keep
+            # SDL2's DLL next to them with the release archives' flat layout in mind).
+            7z a -bd -mx9 -tzip "../$name.zip" "$RUNNER_TEMP/pack/furbulator" || exit 1
+          else
+            cpack -G ZIP -B .. -D "CPACK_PACKAGE_FILE_NAME=$name"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.v.outputs.name }}
+          path: ${{ steps.v.outputs.name }}.zip
+          if-no-files-found: error
+
+  # One release for the four builds (each has its own runner: they cannot attach to it themselves).
+  release:
+    name: Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The version (and its tag, for a run started by hand)
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          version="${INPUT_VERSION:-${GITHUB_REF#refs/tags/}}"
+          echo "version=$version" >> "$GITHUB_ENV"
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then git tag "$version" && git push origin "refs/tags/$version"; fi
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.version }}
+          name: furbulator ${{ env.version }}
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          body: |
+            Furby Connect emulator ${{ env.version }}.
+
+            Every archive is a folder to unpack and run:
+
+            - **linux-x86_64**, **linux-arm64**: Ubuntu 22.04 or newer for the matching architecture; SDL2,
+              its X11/Wayland and audio libraries are inside (`./furbulator`).
+            - **windows-x64**: Windows 10 1703 or newer (the Bluetooth LE server is the Windows Runtime's);
+              the `.exe` files need nothing else.
+            - **macos-universal**: macOS 14 or newer, Apple silicon and Intel; `furbulator.app` is not
+              signed, so the first start needs right-click → Open (or System Settings → Privacy & Security
+              → Open Anyway).
+
+            Tools → Bluetooth → LE Server makes any of them advertise as "Furby" for the official app,
+            bluefluff and the furby-web-bluetooth page.
+          files: dist/*.zip
