@@ -13,3 +13,4 @@ CMakeUserPresets.json
 furbulator_*.ppm
 # build logs (tools/make_itch.sh)
 *.log
+/sdl-setup/
