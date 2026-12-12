@@ -84,8 +84,23 @@ jobs:
             echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
           fi
 
+      - name: A stand-in for the Objective-C++ compiler (nothing here is Objective-C)
+        if: runner.os == 'Linux'
+        run: sudo ln -sf /usr/bin/g++ /usr/local/bin/cc1objplus # (replaced once the source is found)
+
       - name: Configure
         run: cmake -S . -B build -G "Ninja Multi-Config" -DFURBULATOR_PORTABLE=ON
+
+      - name: What gets compiled (an OBJCXX entry would need an Objective-C compiler)
+        if: runner.os == 'Linux'
+        run: |
+          python3 - <<'EOF'
+          import json
+          files = sorted({e["file"].split("/")[-1] + " @" + e.get("command", "").split()[0].split("/")[-1]
+                          for e in json.load(open("build/compile_commands.json"))})
+          print("\n".join(files[-40:]))
+          print("objc++ entries:", [f for f in files if "objc" in f.lower() or "clang++" in f or "cc1objplus" in f])
+          EOF
 
       - name: Build
         run: cmake --build build --config Release

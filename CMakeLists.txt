@@ -174,6 +174,9 @@ target_include_directories(imgui PUBLIC third_party/imgui third_party/imgui/back
 target_link_libraries(imgui PUBLIC ${FURBULATOR_SDL_SHARED})
 
 # ---- the emulator ----
+# A compile database for tools (and the release's diagnostics).
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
 add_executable(furbulator WIN32 apps/furbulator.cpp)  # WIN32: a GUI program on Windows (no console)
 target_link_libraries(furbulator PRIVATE furby imgui)
 if(FURBULATOR_SDL_MAIN)

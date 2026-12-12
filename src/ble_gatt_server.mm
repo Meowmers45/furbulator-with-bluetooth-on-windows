@@ -16,7 +16,7 @@
 #endif
 
 #ifdef FURBULATOR_HAVE_WINRT
-#include <windows.h>  // before the Windows Runtime headers, which expect it
+#include <windows.h>  // before the Windows Runtime headers, which expect it (CMake defines NOMINMAX/MSVC: see there)
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -25,8 +25,9 @@
 #include <winrt/Windows.Devices.Radios.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Storage.Streams.h>
+// init_apartment() and hresult_error come with the Windows SDK's own C++/WinRT headers (the nuget cppwinrt
+// package, and winrt/roapi.h with it, is not needed).
 #include <winrt/base.h>
-#include <winrt/roapi.h>
 #endif
 
 #ifdef FURBULATOR_HAVE_IOS_BLUETOOTH
