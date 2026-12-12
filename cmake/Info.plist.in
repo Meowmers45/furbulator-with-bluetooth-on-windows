@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The emulator's bundle: CoreBluetooth refuses to run for a program whose Info.plist does not say why
+     it uses Bluetooth (NSBluetoothAlwaysUsageDescription), and Finder shows a binary without a bundle as
+     a bare white square. CMake generates this file (see cmake/PackPortable.cmake). -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>furbulator</string>
+  <key>CFBundleExecutable</key>
+  <string>furbulator</string>
+  <key>CFBundleIdentifier</key>
+  <string>org.furbulator.emulator</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>furbulator</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@FURBULATOR_VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@FURBULATOR_VERSION@</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>@FURBULATOR_MACOS_MIN@</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSPrincipalClass</key>
+  <string>NSApplication</string>
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>The Bluetooth LE server advertises the emulated Furby to the official app and to web tools.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>The microphone can be used as the Furby's input, as a WAV file can.</string>
+</dict>
+</plist>

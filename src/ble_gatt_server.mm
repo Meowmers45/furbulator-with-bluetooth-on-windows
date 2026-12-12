@@ -1107,6 +1107,16 @@ struct GattServer::Impl {
   MacServer server;
   id manager = nil, delegate = nil;
 
+  // The server's thread is joined by stop(), or here if the object goes while it still runs (a joinable
+  // std::thread cannot be destroyed).
+  ~Impl() {
+    {
+      std::lock_guard<std::mutex> lk(server.mu);
+      server.stop_flag = true;
+    }
+    if (server.thread.joinable()) server.thread.join();
+  }
+
   void run() {  // the server's thread: makes the peripheral manager, then waits for stop()
     @autoreleasepool {  // ARC looks after the objects made below
       id options = send(reinterpret_cast<id>(objc_getClass("NSDictionary")), "dictionaryWithObject:forKey:",

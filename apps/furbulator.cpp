@@ -66,6 +66,9 @@ using namespace furby;
 #ifdef _WIN32
 #include <windows.h>
 #endif
+#ifndef FURBULATOR_VERSION  // a build outside CMake
+#define FURBULATOR_VERSION "unknown"
+#endif
 
 namespace {
 
@@ -86,6 +89,7 @@ int usage() {
       "                                          controlled eye / sound corruption (the toy keeps working; level 1-10)\n"
       "                 [--ble-server [ADAPTER]]   real Bluetooth LE: advertise as \"Furby\" (Linux takes an adapter,\n"
       "                                          e.g. hci0; Windows and macOS use the system's)\n"
+      "                 [--version]              print the version\n"
       "Menus and Help -> Keys list the controls; settings are saved in the user's SDL pref folder.\n",
       stderr);
   return 2;
@@ -255,6 +259,17 @@ int main(int argc, char** argv) {
   Settings set;
   const std::string pref = settings_path();
   const std::string settings_file = pref.empty() ? std::string() : pref + "settings.ini";
+  for (int i = 1; i < argc; ++i) {  // answered without a window (and without loading the settings)
+    const std::string a = argv[i];
+    if (a == "--version") {
+      std::printf("furbulator %s\n", FURBULATOR_VERSION);
+      return 0;
+    }
+    if (a == "--help" || a == "-h") {
+      usage();
+      return 2;
+    }
+  }
   if (!settings_file.empty()) load_settings(settings_file, &set);
   bool use_mic = false;
   double quit_after = 0, reboot_at = -1, dlc_at = -1, force_at = -1, stabilise_at = -1;
@@ -436,8 +451,12 @@ int main(int argc, char** argv) {
     PROCESS_INFORMATION pi{};
     if (CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE, nullptr, nullptr, &si, &pi)) {
       CloseHandle(pi.hThread);
+      // The console belongs to the copy and goes when it does: wait for it to be up (the other process
+      // starts SDL within a second or two) so that this one's exit cannot close it underneath.
+      WaitForInputIdle(pi.hProcess, 5000);
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
       CloseHandle(pi.hProcess);
-      return 0;  // the copy opened in the console does the work
+      return 0;
     }
   }
 #endif

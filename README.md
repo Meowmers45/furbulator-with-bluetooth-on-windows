@@ -47,6 +47,25 @@ and the docs. Unpack and start `furbulator` (or `furbulator-creator`); the itch.
   which is part of the system; macOS asks for permission the first time it is switched on. Builds are
   not signed, so the first start needs right-click → Open (or *System Settings → Privacy & Security*).
 
+## Downloads (GitHub Actions builds)
+
+The [build workflow](.github/workflows/release.yml) makes the same folder for every platform and
+attaches it to the [latest release](https://github.com/Meowmers45/furbulator-with-bluetooth-on-windows/releases/latest)
+(`linux-x86_64`, `linux-arm64`, `windows-x64`, `macos-universal`; a push to `main` keeps them as the
+run's artifacts instead):
+
+- **Windows:** nothing to install, the `.exe` files carry SDL2.
+- **Linux:** the SDL2 the build used, its X11/Wayland and audio libraries come along. The x86_64 build
+  runs on Ubuntu 22.04 and newer.
+- **macOS:** `furbulator.app`, Apple silicon and Intel, on macOS 14 or newer. The SDL2 it carries was
+  built for macOS 14 (SDL's symbols only link from 14 when built against the Xcode 15 SDK's headers);
+  with a newer SDL2 installed (14.4 and later come with 2.32), SDL finds it and loads that one instead
+  of the copy it carries.
+
+### Making a release
+Push a tag: `git tag v1.1.0 && git push origin v1.1.0`. The four builds run, then one release is made
+with the archives attached (a run by hand, from the Actions tab, does the same when given a version).
+
 ## Building
 
 Needs CMake 3.16+ and a C++17 compiler. SDL2 is used if installed; otherwise the build downloads and
@@ -62,7 +81,9 @@ cmake --build build -j
 
 ### macOS
 Needs the Xcode command line tools (`xcode-select --install`): CoreBluetooth needs the Objective-C++
-compiler. Without SDL2 installed, the build fetches it.
+compiler. Without SDL2 installed, the build fetches it. Built against the Xcode 15 SDK's headers, as on
+macOS 14 and later, SDL2's symbols only link from macOS 14 on (that is what the release archives
+target; Homebrew's SDL2, linked dynamically, does not care).
 ```
 brew install cmake sdl2    # SDL2 and CMake optional: the build downloads SDL2 if it is missing
 cmake -S . -B build
@@ -85,6 +106,17 @@ Or open the folder in Visual Studio ("Open a local folder") and build `furbulato
 pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja mingw-w64-x86_64-SDL2
 cmake -S . -B build -G Ninja
 cmake --build build
+```
+
+### A portable archive (the release builds)
+`-DFURBULATOR_PORTABLE=ON` builds the programs with SDL2 linked in statically (SDL2 is then built from
+source if it is only installed), wraps the emulator in `furbulator.app` on macOS (CoreBluetooth needs a
+bundle with an Info.plist), and copies in the shared libraries they still load. `cmake --build build`
+then `cd build && cpack -G ZIP`.
+```
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFURBULATOR_PORTABLE=ON
+cmake --build build
+(cd build && cpack -G ZIP)
 ```
 
 ### Cross-compiling for Windows from Linux

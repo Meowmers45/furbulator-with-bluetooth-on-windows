@@ -1,10 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
-project(furbulator VERSION 1.1.0 LANGUAGES C CXX)
 # src/ble_gatt_server.mm (the Bluetooth LE server on every platform; on macOS it needs CoreBluetooth's
-# Objective-C interface, so that one file is Objective-C++ and the languages are enabled here).
-if(APPLE)
-  enable_language(OBJCXX)
-endif()
+# Objective-C interface) is Objective-C++, a language of its own: C++ targets that come upon an .mm file
+# compile it as such, and enabling OBJCXX is not needed (it would also make SDL2's .m files build as C++).
+project(furbulator VERSION 1.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,7 +10,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-option(FURBULATOR_FETCH_SDL2 "Download and build SDL2 when it isn't installed" ON)
+option(FURBULATOR_FETCH_SDL2 "Download and build SDL2 when it isn't installed" ON)  # (portable builds always do)
 # Portable builds (the itch.io packages, tools/make_itch.sh): SDL2 always built from source and linked
 # statically, and on Linux the C++ runtime linked in too, so the programs need nothing beyond the
 # system's C library, X11/Wayland and audio libraries (SDL loads those at run time).
@@ -42,6 +40,8 @@ add_library(furby STATIC ${FURBY_SOURCES} third_party/miniz/miniz.c ${G7221_SOUR
 target_include_directories(furby PUBLIC include PRIVATE third_party/miniz
   third_party/g7221/common third_party/g7221/decode third_party/g7221/encode third_party/g7221/shim)
 target_compile_definitions(furby PRIVATE MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
+# --version, the archives' names (cmake/PackPortable.cmake)
+target_compile_definitions(furby PUBLIC FURBULATOR_VERSION="${PROJECT_VERSION}")
 if(NOT MSVC)
   set_source_files_properties(${G7221_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")  # reference code, kept as is
 endif()
@@ -82,34 +82,84 @@ endif()
 add_executable(furbulator-romc apps/furbulator_romc.cpp)
 target_link_libraries(furbulator-romc PRIVATE furby)
 
-# ---- SDL2 (installed, or fetched) ----
+# ---- SDL2 (installed or fetched) ----
+# SDL2 provides the ::SDL2 and ::SDL2-static targets, one of each mode. A plain build links the SDL2 that
+# is installed (or fetched); a portable one (the release archives) links SDL2's static library, which it
+# builds from source, or takes from a source tree in third_party/SDL. With SDL2's static library inside,
+# SDL (on macOS) still hands over at run time to a newer SDL2 shared library, when the archive has one.
+# (A portable build skips the installed SDL2: packages rarely install its static library, and the shared
+# one the programs linked would be needed on the target machine.)
 if(NOT FURBULATOR_PORTABLE)
   find_package(SDL2 CONFIG QUIET)
 endif()
-if(NOT SDL2_FOUND AND (FURBULATOR_FETCH_SDL2 OR FURBULATOR_PORTABLE))
-  message(STATUS "SDL2 not installed: downloading and building SDL2 2.30.9")
+function(furbulator_fetch_sdl2)
   include(FetchContent)
-  set(SDL_SHARED OFF CACHE BOOL "" FORCE)
-  set(SDL_STATIC ON CACHE BOOL "" FORCE)
-  set(SDL_TEST OFF CACHE BOOL "" FORCE)
-  set(SDL2_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
   FetchContent_Declare(SDL2
     URL https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz
     URL_HASH SHA256=24b574f71c87a763f50704bbb630cbe38298d544a1f890f099a4696b1d6beba4)
+  if(ARGC GREATER 0)  # the source only (the caller adds it as its own subdirectory)
+    FetchContent_GetProperties(SDL2)
+    if(NOT sdl2_POPULATED)
+      FetchContent_Populate(SDL2)
+    endif()
+    set(FURBULATOR_SDL2_SOURCE "${sdl2_SOURCE_DIR}" PARENT_SCOPE)
+  else()
+    FetchContent_MakeAvailable(SDL2)
+  endif()
+endfunction()
+if(NOT SDL2_FOUND AND FURBULATOR_PORTABLE)
+  set(_sdl_source "${CMAKE_SOURCE_DIR}/third_party/SDL")  # a source tree placed there
+  if(EXISTS "${_sdl_source}/CMakeLists.txt")
+    message(STATUS "SDL2: building the copy in third_party/SDL")
+  else()
+    message(STATUS "SDL2 not installed: downloading and building SDL2 2.30.9")
+    furbulator_fetch_sdl2(source)
+    set(_sdl_source "${FURBULATOR_SDL2_SOURCE}")
+  endif()
+  # The programs carry SDL2 and may link the OpenGL driver inside its source, which visits the files its
+  # khronos headers describe: the build directory gets that layout (the driver's own src files stay in the
+  # system images with the other Khronos headers).
+  file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/src/video/khronos")
+  file(GLOB _khronos "${_sdl_source}/src/video/khronos/*")
+  file(COPY ${_khronos} DESTINATION "${CMAKE_BINARY_DIR}/src/video/khronos")
+  set(SDL_TEST OFF CACHE BOOL "" FORCE)
+  set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+  set(SDL_STATIC ON CACHE BOOL "" FORCE)
+  set(SDL2_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
+  add_subdirectory("${_sdl_source}" sdl2-static)  # its own options can be set there
+  set(SDL2_FOUND ON)
+endif()
+if(NOT SDL2_FOUND AND FURBULATOR_FETCH_SDL2)
+  furbulator_fetch_sdl2()
+  set(SDL_SHARED ON CACHE BOOL "" FORCE)
+  set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+  set(SDL_TEST OFF CACHE BOOL "" FORCE)
+  set(SDL2_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
   FetchContent_MakeAvailable(SDL2)
   set(SDL2_FOUND ON)
 endif()
-if(NOT SDL2_FOUND)
-  message(FATAL_ERROR "SDL2 not found (install it, or configure with -DFURBULATOR_FETCH_SDL2=ON)")
+if(FURBULATOR_PORTABLE AND NOT TARGET SDL2::SDL2-static)
+  message(FATAL_ERROR "a portable build needs SDL2's static library (SDL2::SDL2-static)")
 endif()
 if(TARGET SDL2::SDL2)
-  set(FURBULATOR_SDL SDL2::SDL2)
-elseif(TARGET SDL2::SDL2-static)
-  set(FURBULATOR_SDL SDL2::SDL2-static)
-elseif(TARGET SDL2-static)
-  set(FURBULATOR_SDL SDL2-static)
+  set(FURBULATOR_SDL SDL2::SDL2 SDL2::SDL2-static)
+elseif(TARGET SDL2-static)  # the package's names, not its CMake's
+  set(FURBULATOR_SDL SDL2 SDL2-static)
+elseif(TARGET SDL2)
+  set(FURBULATOR_SDL SDL2 SDL2)
 else()
-  set(FURBULATOR_SDL SDL2)
+  message(FATAL_ERROR "SDL2 not found (install it, or configure with -DFURBULATOR_PORTABLE=ON)")
+endif()
+if(FURBULATOR_PORTABLE)
+  set(FURBULATOR_SDL_SHARED SDL2::SDL2-static)  # linked into the programs
+else()
+  list(GET FURBULATOR_SDL 0 FURBULATOR_SDL_SHARED)
+endif()
+message(STATUS "SDL2: linking ${FURBULATOR_SDL_SHARED}")
+if(TARGET SDL2::SDL2main)
+  set(FURBULATOR_SDL_MAIN SDL2::SDL2main)
+elseif(TARGET SDL2main)
+  set(FURBULATOR_SDL_MAIN SDL2main)
 endif()
 
 # ---- Dear ImGui ----
@@ -121,15 +171,13 @@ add_library(imgui STATIC
   third_party/imgui/backends/imgui_impl_sdl2.cpp
   third_party/imgui/backends/imgui_impl_sdlrenderer2.cpp)
 target_include_directories(imgui PUBLIC third_party/imgui third_party/imgui/backends)
-target_link_libraries(imgui PUBLIC ${FURBULATOR_SDL})
+target_link_libraries(imgui PUBLIC ${FURBULATOR_SDL_SHARED})
 
 # ---- the emulator ----
 add_executable(furbulator WIN32 apps/furbulator.cpp)  # WIN32: a GUI program on Windows (no console)
 target_link_libraries(furbulator PRIVATE furby imgui)
-if(TARGET SDL2::SDL2main)
-  target_link_libraries(furbulator PRIVATE SDL2::SDL2main)
-elseif(TARGET SDL2main)
-  target_link_libraries(furbulator PRIVATE SDL2main)
+if(FURBULATOR_SDL_MAIN)
+  target_link_libraries(furbulator PRIVATE ${FURBULATOR_SDL_MAIN})
 endif()
 find_package(Threads REQUIRED)
 target_link_libraries(furbulator PRIVATE Threads::Threads)
@@ -141,10 +189,8 @@ endif()
 add_executable(furbulator-creator WIN32 apps/furbulator_creator.cpp)
 target_include_directories(furbulator-creator PRIVATE apps)  # rom_editor_ui.h
 target_link_libraries(furbulator-creator PRIVATE furby imgui Threads::Threads)
-if(TARGET SDL2::SDL2main)
-  target_link_libraries(furbulator-creator PRIVATE SDL2::SDL2main)
-elseif(TARGET SDL2main)
-  target_link_libraries(furbulator-creator PRIVATE SDL2main)
+if(FURBULATOR_SDL_MAIN)
+  target_link_libraries(furbulator-creator PRIVATE ${FURBULATOR_SDL_MAIN})
 endif()
 
 # The firmware DLC C templates, next to the ROM Creator (it reads templates/firmware-dlc there).
@@ -154,7 +200,7 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/templates/firmware-dlc)
       COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/templates/firmware-dlc
               $<TARGET_FILE_DIR:${t}>/templates/firmware-dlc)
   endforeach()
-  install(DIRECTORY templates/firmware-dlc DESTINATION templates)
+  # (installed, with the rest, by cmake/PackPortable.cmake)
 endif()
 
 # The included ROM pack next to the programs, where furbulator looks first.
@@ -169,11 +215,8 @@ foreach(d decompiled recompiled)
   if(EXISTS ${CMAKE_SOURCE_DIR}/firmware-c/${d})
     add_custom_command(TARGET furbulator-creator POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/firmware-c/${d} $<TARGET_FILE_DIR:furbulator-creator>/${d})
-    install(DIRECTORY firmware-c/${d} DESTINATION .)
   endif()
 endforeach()
 
-install(TARGETS furbulator furbulator-creator furbulator-romc RUNTIME DESTINATION .)
-install(FILES roms/furby-connect.fcrom DESTINATION roms OPTIONAL)
-install(FILES README.md LICENSE NOTICE.md DESTINATION .)
-install(DIRECTORY docs DESTINATION . OPTIONAL)
+# ---- packing (cmake --build, then cpack: see cmake/PackPortable.cmake) ----
+include(cmake/PackPortable.cmake)
