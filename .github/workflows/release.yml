@@ -38,7 +38,7 @@ jobs:
           - { name: Linux x86_64, os: ubuntu-22.04, dir: linux-x86_64 }
           - { name: Linux aarch64, os: ubuntu-22.04-arm, dir: linux-arm64 }
           - { name: Windows x64, os: windows-2022, dir: windows-x64 }
-          - { name: macOS universal, os: macos-14, dir: macos-universal, macos: true }
+          - { name: macOS universal, os: macos-14-large, dir: macos-universal, macos: true }
     env:
       SDL_VIDEODRIVER: dummy # the emulator starts (the check below) without a display or a sound card
       SDL_AUDIODRIVER: dummy
@@ -84,26 +84,43 @@ jobs:
             echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
           fi
 
-      - name: A stand-in for the Objective-C++ compiler (nothing here is Objective-C)
-        if: runner.os == 'Linux'
-        run: sudo ln -sf /usr/bin/g++ /usr/local/bin/cc1objplus # (replaced once the source is found)
-
       - name: Configure
-        run: cmake -S . -B build -G "Ninja Multi-Config" -DFURBULATOR_PORTABLE=ON
-
-      - name: What gets compiled (an OBJCXX entry would need an Objective-C compiler)
-        if: runner.os == 'Linux'
-        run: |
-          python3 - <<'EOF'
-          import json
-          files = sorted({e["file"].split("/")[-1] + " @" + e.get("command", "").split()[0].split("/")[-1]
-                          for e in json.load(open("build/compile_commands.json"))})
-          print("\n".join(files[-40:]))
-          print("objc++ entries:", [f for f in files if "objc" in f.lower() or "clang++" in f or "cc1objplus" in f])
-          EOF
+        run: cmake -S . -B build -G "Ninja Multi-Config" -DFURBULATOR_PORTABLE=ON --log-level=WARNING
 
       - name: Build
-        run: cmake --build build --config Release
+        run: |
+          set -o pipefail
+          cmake --build build --config Release 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: The compiler's messages, as a code scan (a plain build log is private)
+        if: failure()
+        run: |
+          python3 - "$RUNNER_TEMP/build.log" > "$RUNNER_TEMP/build.sarif" <<'EOF'
+          import json, re, sys
+          results = []
+          for line in open(sys.argv[1], errors="replace"):
+              if re.search(r"error|FAILED", line, re.I):
+                  results.append(line.rstrip())
+          results = results[-80:]
+          print(json.dumps({"version": "2.1.0", "$schema":
+              "https://json.schemastore.org/sarif-2.1.0.json",
+              "runs": [{"tool": {"driver": {"name": "build", "rules": []}},
+                        "results": [{"level": "error", "message": {"text": r[:900]}} for r in results]}]}))
+          EOF
+          echo "SARIF lines: $(grep -c '"text"' "$RUNNER_TEMP/build.sarif")"
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-log-${{ matrix.dir }}
+          path: ${{ runner.temp }}/build.log
+
+      - uses: github/codeql-action/upload-sarif@v3
+        if: failure()
+        continue-on-error: true
+        with:
+          sarif_file: ${{ runner.temp }}/build.sarif
+          category: build
 
       - name: Check the build (--version, then the emulator)
         run: |
