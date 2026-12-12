@@ -1,29 +1,36 @@
-# Included at the end of CMakeLists.txt: makes `cpack -G ZIP` (or TGZ, NSIS, DEB, DMG...) pack a build
-# tree into an archive that runs on a machine without a toolchain or package manager.
+# Included at the end of CMakeLists.txt: `cpack` then packs a build tree into an archive to unpack and
+# run, with the docs, templates and firmware next to the programs:
 #
-#   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFURBULATOR_PORTABLE=ON
+#   cmake -S . -B build -DFURBULATOR_PORTABLE=ON   # a self-contained build (see CMakeLists.txt)
 #   cmake --build build
-#   cd build && cpack -G ZIP
+#   cd build && cpack -G ZIP                       # (a plain build packs too, for the build's own libraries)
 #
-# With FURBULATOR_PORTABLE=ON the firmware, templates and docs go in, SDL2 is linked into the programs
-# (and on Linux the C++ runtime), and the shared libraries the programs still use at run time are copied
-# next to them: on macOS an SDL2 the archive finds installed (Homebrew's, or the one a CI runner builds
-# from source) and the frameworks CoreBluetooth needs; on Linux the system libraries SDL2 loads
-# (libX11, libasound...), which are found and copied at build time. On macOS the emulator is also wrapped
-# in a .app: CoreBluetooth only works for a program whose Info.plist gives a reason to use it, and a Mac
-# shows a program without a bundle icon and name as a bare white square.
-#
-# Without FURBULATOR_PORTABLE the archives assume the SDL2 they were built with is installed, as before.
-# setup_step() is for the GitHub Actions release: what ties the archive to the SDL2 version it has.
+# With FURBULATOR_PORTABLE=ON the shared libraries the programs still use at run time are added: on
+# macOS the SDL2 the build found installed and the frameworks CoreBluetooth needs; on Linux the system
+# libraries SDL2 loads (libX11, libasound...), which the programs find next to them ($ORIGIN/lib). On
+# macOS the emulator is also wrapped in a .app: CoreBluetooth only works for a program whose Info.plist
+# gives a reason to use it, and a Mac shows a program without a bundle icon and name as a bare square.
+# setup_step() is what the GitHub Actions release runs first (see .github/workflows/release.yml).
 
 # One implementation of each build step (the release workflow reads them with --print):
 function(setup_step step)
+  # CMAKE_SYSTEM_NAME is what project() fills in, and a script run with -P has no project().
+  set(system "${CMAKE_SYSTEM_NAME}")
+  execute_process(COMMAND uname -s OUTPUT_VARIABLE host OUTPUT_STRIP_TRAILING_WHITESPACE)
+  if(host MATCHES "^Linux")
+    set(system "Linux")
+  elseif(host MATCHES "^Darwin")
+    set(system "Darwin")
+  elseif(host MATCHES "^(MINGW|MSYS|CYGWIN)")
+    set(system "Windows")
+  endif()
+  message(STATUS "System: ${system}")
   if(step STREQUAL "sdl2")
     # Linux: SDL2's development package (the programs get its static library). macOS: SDL2 built static
     # from source for the runner's macOS, which is the newest (SDL then hands over to it on any other
     # Mac), with the frameworks it needs: the release runs on Apple's runners with Xcode 16, and SDL2
     # 2.30 links against a CoreHaptics framework that only exists from macOS 15.
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(system STREQUAL "Linux")
       execute_process(COMMAND sudo apt-get update RESULT_VARIABLE _rc OUTPUT_QUIET)
       execute_process(COMMAND sudo apt-get install -y --no-install-recommends libsdl2-dev ninja-build
                       RESULT_VARIABLE _rc)
@@ -44,7 +51,7 @@ function(setup_step step)
           message(FATAL_ERROR "cannot install CMake")
         endif()
       endif()
-    elseif(APPLE)
+    elseif(system STREQUAL "Darwin")
       # A directory of its own, and not the build tree's: this runs before CMake configures anything, and
       # also with `cmake -P` (no build tree at all).
       if(CMAKE_BINARY_DIR)
@@ -100,6 +107,8 @@ function(setup_step step)
       endif()
     endif()
     message("${version}")
+  else()
+    message(FATAL_ERROR "unknown step \"${step}\" (sdl2 or sdl2-version)")
   endif()
 endfunction()
 
@@ -116,6 +125,8 @@ if(CMAKE_SCRIPT_MODE_FILE)
   if(step STREQUAL "")
     message(FATAL_ERROR "usage: cmake -P cmake/PackPortable.cmake --print sdl2|sdl2-version")
   endif()
+  # Script mode ends there: everything below configures and installs targets (sdl2-version is the step
+  # that reads a file, and does not need CMake to know a project).
   setup_step("${step}")
   return()
 endif()

@@ -42,11 +42,6 @@ jobs:
     env:
       SDL_VIDEODRIVER: dummy # the emulator starts (the check below) without a display or a sound card
       SDL_AUDIODRIVER: dummy
-      # Universal (Apple silicon and Intel). The macOS library's minimum is 11 (CoreBluetooth) except
-      # SDL2 from source: with the Xcode 15 SDK's headers SDL's symbols only link from macOS 14 on, so
-      # the build targets 14, and its SDL2 (bundled) defers at run time to the SDL2 of newer Macs.
-      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos && '14.0' || '11.0' }}
-      MACOSX_ARCHITECTURES: ${{ matrix.macos && 'arm64;x86_64' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -73,6 +68,7 @@ jobs:
           arch: x64
 
       - name: SDL2 (Linux - libsdl2-dev, macOS - built static from source)
+        if: runner.os != 'Windows'
         run: cmake -P cmake/PackPortable.cmake --print sdl2
 
       - name: SDL2 for CMake (not a copy the runner's image may have left)
@@ -80,11 +76,16 @@ jobs:
           if [[ -n "$SDL2_DIR" ]]; then echo "Dropping the image's SDL2_DIR=$SDL2_DIR"; fi
           echo "SDL2_DIR=/usr/local" >> "$GITHUB_ENV"
           echo "CMAKE_PREFIX_PATH=/usr/local" >> "$GITHUB_ENV"
+          if [[ "${{ matrix.macos }}" == true ]]; then
+            # Universal (Apple silicon and Intel), on macOS 14 at least: the macOS library's own minimum is
+            # 11 (CoreBluetooth) but, built against the Xcode 15 SDK's headers as on the runner, SDL2's
+            # symbols only link from 14 on (the bundle's SDL2 defers to the SDL2 of newer Macs at run time).
+            echo "CMAKE_OSX_ARCHITECTURES=arm64;x86_64" >> "$GITHUB_ENV"
+            echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
+          fi
 
       - name: Configure
-        run: >
-          cmake -S . -B build -G "Ninja Multi-Config" -DFURBULATOR_PORTABLE=ON
-          -DCMAKE_OSX_ARCHITECTURES="$MACOSX_ARCHITECTURES"
+        run: cmake -S . -B build -G "Ninja Multi-Config" -DFURBULATOR_PORTABLE=ON
 
       - name: Build
         run: cmake --build build --config Release
